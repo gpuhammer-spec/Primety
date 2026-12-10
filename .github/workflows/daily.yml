@@ -1,11 +1,14 @@
 name: daily-primety
+
 on:
   schedule:
     - cron: "5 6 * * *"
   workflow_dispatch:
+
 permissions:
   actions: read
   contents: read
+
 jobs:
   run:
     runs-on: ubuntu-latest
@@ -16,16 +19,28 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          n=$(gh run list --repo "${{ github.repository }}" --workflow daily.yml --event workflow_dispatch --status success --created ">=$(date -u +%F)" --json databaseId --jq length)
+          n=$(gh run list \
+            --repo "${{ github.repository }}" \
+            --workflow "daily.yml" \
+            --event workflow_dispatch \
+            --status success \
+            --created ">=$(date -u +%F)" \
+            --json databaseId \
+            --jq length)
           echo "Ручных успешных запусков сегодня: $n"
-          if [ "$n" -gt 0 ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; fi
+          if [ "$n" -gt 0 ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/checkout@v4
         if: steps.check.outputs.skip != 'true'
+
       - uses: actions/setup-python@v5
         if: steps.check.outputs.skip != 'true'
         with:
           python-version: "3.12"
-      - name: Приметы на русском
+
+      - name: Суточный отчёт по текстовым Shorts (приметы и запреты)
         if: steps.check.outputs.skip != 'true'
         run: python primety_scanner.py
         env:
@@ -35,23 +50,14 @@ jobs:
           MAIL_TO: ${{ secrets.MAIL_TO }}
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
-          LABEL: "🔮 Приметы (RU) · "
-          REPORT_FILE: report-primety.html
-      - name: Эзотерика и астрология на русском
-        if: steps.check.outputs.skip != 'true'
-        run: python primety_scanner.py
-        env:
-          YT_API_KEY: ${{ secrets.YT_API_KEY }}
-          TG_TOKEN: ${{ secrets.TG_TOKEN }}
-          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
-          QUERY_LIST: "эзотерика|астрология|гороскоп на сегодня|знаки зодиака|карты таро"
-          DAYS: "3"
-          LABEL: "🌙 Эзотерика и астрология (RU) · "
-          REPORT_FILE: report-esoteric.html
+          DAYS: "5"
+          TOP: "10"
+          TG_TOP: "5"
+          LABEL: "🌍 Суточный дайджест карточек · "
+          REPORT_FILE: report-daily.html
+
       - uses: actions/upload-artifact@v4
         if: steps.check.outputs.skip != 'true'
         with:
           name: reports
-          path: |
-            report-primety.html
-            report-esoteric.html
+          path: report-daily.html
