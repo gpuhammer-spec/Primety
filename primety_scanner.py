@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
-Ежедневный глобальный сканер текстовых Shorts (приметы, запреты, поверья)
-для адаптации под TikTok. Оптимизирован под 1 запуск в сутки.
+Суточный сканер Shorts-карточек (приметы, запреты, поверья) для TikTok.
+Гарантирует 2-3 карточки на русском/украинском даже при меньших просмотрах,
+остальные отбирает по славянским и христианским языкам.
 Только стандартная библиотека Python 3.8+.
 """
 import html
@@ -20,88 +21,78 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 API_KEY = os.environ.get("YT_API_KEY", "").strip()
-DAYS = int(os.environ.get("DAYS", "5"))
+DAYS = int(os.environ.get("DAYS", "6"))
 TOP = int(os.environ.get("TOP", "10"))
 MAX_SEC = int(os.environ.get("MAX_SEC", "60"))
+RU_UK_QUOTA_TG = int(os.environ.get("RU_UK_TG_COUNT", "3"))
 REPORT_FILE = os.environ.get("REPORT_FILE", "report-daily.html")
-LABEL = os.environ.get("LABEL", "🌍 Суточный дайджест карточек · ")
+LABEL = os.environ.get("LABEL", "🌍 Карточки · Приметы и запреты · ")
 API = "https://www.googleapis.com/youtube/v3/"
 
-# Формат REGIONS_CONFIG: "РЕГИОН:ЯЗЫК:запрос1,запрос2|РЕГИОН2:ЯЗЫК2:запрос3,запрос4"
+# Регионы и языки: славянские (включая RU и UA) + христианские страны Европы/мира
 DEFAULT_REGIONS_CONFIG = (
-    "US:en:superstitions never ignore,bad luck signs superstition|"
-    "GB:en:folk beliefs taboos,things you must never do|"
-    "PL:pl:przesądy zabobony,czego nie wolno robić|"
-    "UA:uk:народні прикмети,що не можна робити|"
-    "CZ:cs:pověry,co nikdy nedělat|"
-    "RS:sr:sujeverje,šta ne smete raditi|"
-    "BG:bg:суеверия,какво не бива да правим|"
-    "DE:de:aberglaube verbot,was man niemals tun sollte|"
-    "ES:es:supersticiones mala suerte,cosas que nunca debes hacer|"
-    "IT:it:superstizioni sfortuna,cose da non fare mai|"
-    "FR:fr:superstitions porte malheur,ce qu il ne faut jamais faire|"
-    "PT:pt:supersticoes azar,coisas que nunca se deve fazer"
+    "RU:ru:приметы карточки,что нельзя делать приметы|"
+    "UA:uk:народні прикмети,що не можна робити прикмети|"
+    "PL:pl:przesądy zabobony tekst,czego nie wolno robić przesądy|"
+    "CZ:cs:pověry text,co nikdy nedělat pověry|"
+    "RS:sr:sujeverje tekst,šta ne smete raditi|"
+    "BG:bg:суеверия текст,какво не бива да правим|"
+    "US:en:superstitions text never ignore,bad luck signs superstition|"
+    "GB:en:folk beliefs taboos text,things you must never do superstition|"
+    "DE:de:aberglaube text verbot,was man niemals tun sollte|"
+    "ES:es:supersticiones texto mala suerte,cosas que nunca debes hacer|"
+    "IT:it:superstizioni testo sfortuna,cose da non fare mai|"
+    "FR:fr:superstitions texte malchance,ce qu il ne faut jamais faire|"
+    "PT:pt:supersticoes texto azar,coisas que nunca se deve fazer"
 )
 
+# Признаки текстового / карточного / тезисного формата
 CARD_FORMAT_WORDS = [
+    # RU / UK
+    "карточ", "текст", "цитат", "слов", "правил", "список", "часть", "частина", "знак", "порад",
     # EN
     "text", "pov", "part 1", "part 2", "rule", "rules", "sign", "signs",
-    "list", "read", "words", "card", "cards",
-    # DE
-    "regeln", "zeichen", "teil", "karten",
-    # ES
-    "texto", "reglas", "señales", "parte", "cartas",
-    # IT
-    "testo", "regole", "segni", "carte",
-    # FR
-    "texte", "règles", "regles", "signes", "partie", "cartes",
-    # PT
-    "regras", "sinais",
-    # Славянские (PL / UK / CZ / SR-HR / BG)
-    "tekst", "zasady", "znaki", "część",
-    "текст", "правила", "знаки", "частина", "картки", "поради",
-    "pravidla", "znamení", "část",
-    "pravila", "znakovi", "deo",
-    "знаци", "част",
+    "quote", "quotes", "words", "list", "card", "cards",
+    # Славянские (PL / CS / SR / BG)
+    "tekst", "zasady", "znaki", "część", "pravidla", "znamení", "část",
+    "pravila", "znakovi", "deo", "знаци", "част",
+    # Европейские
+    "regeln", "zeichen", "karten", "texto", "reglas", "señales", "cartas",
+    "testo", "regole", "segni", "carte", "texte", "règles", "signes", "cartes", "regras", "sinais",
 ]
 
+# Тема примет, запретов, поверий и оберегов
 OMEN_TABOO_WORDS = [
+    # RU / UK
+    "примет", "забобон", "нельзя", "не можна", "ніколи", "запрет", "заборон",
+    "поверь", "повір", "сглаз", "вроки", "оберег", "оберіг", "удача", "щастя", "беда", "біда",
     # EN
     "superstition", "superstitions", "taboo", "taboos", "never", "don't",
     "do not", "must not", "bad luck", "good luck", "omen", "omens",
-    "folk", "belief", "beliefs", "curse", "cursed", "blessing", "warning",
-    "forbidden", "avoid",
-    # DE
-    "aberglaube", "aberglauben", "tabu", "niemals", "nicht tun",
-    "pech", "glück", "vorzeichen", "verbot", "fluch", "warnung",
-    # ES
-    "superstición", "supersticiones", "tabú", "nunca", "no hagas",
-    "mala suerte", "buena suerte", "presagio", "maldición", "prohibido",
-    # IT
-    "superstizione", "superstizioni", "tabù", "mai", "non fare",
-    "sfortuna", "fortuna", "presagio", "maledizione", "vietato",
-    # FR
-    "superstition", "superstitions", "tabou", "jamais", "ne pas faire",
-    "malchance", "chance", "présage", "malédiction", "interdit",
-    # PT
-    "superstição", "superstiçoes", "tabu", "nunca", "não faça",
-    "azar", "sorte", "presságio", "maldição", "proibido",
-    # Славянские (PL / UK / CZ / SR-HR / BG)
-    "przesąd", "przesądy", "zabobon", "zabobony", "nie wolno", "nigdy",
-    "pech", "szczęście", "zakaz", "zakazy", "klątwa", "wróżba",
-    "прикмета", "прикмети", "забобони", "не можна", "ніколи", "заборона",
-    "заборони", "на щастя", "на біду", "оберіг", "повір'я",
-    "pověra", "pověry", "nikdy", "nesmíš", "zákaz", "smůla", "štěstí",
-    "sujeverje", "praznovjerje", "nikad", "nikada", "ne smete", "ne smijete",
-    "zabrana", "nesreća", "sreća", "urok",
-    "суеверие", "суеверия", "поверие", "поверия", "не бива", "никога",
-    "забрана", "лош късмет", "късмет", "уроки",
+    "folk", "belief", "beliefs", "curse", "cursed", "blessing", "warning", "forbidden",
+    # Славянские
+    "przesąd", "przesądy", "zabobon", "zabobony", "nie wolno", "nigdy", "pech", "szczęście", "zakaz",
+    "pověra", "pověry", "nikdy", "nesmíš", "zákaz", "smůla",
+    "sujeverje", "praznovjerje", "nikad", "ne smete", "zabrana", "nesreća", "urok",
+    "суеверие", "суеверия", "поверие", "поверия", "не бива", "никога", "забрана", "късмет",
+    # Европейские
+    "aberglaube", "tabu", "niemals", "pech", "glück", "verbot", "fluch",
+    "superstición", "tabú", "nunca", "mala suerte", "buena suerte", "presagio", "maldición",
+    "superstizione", "tabù", "mai", "sfortuna", "fortuna", "presagio", "maledizione",
+    "superstition", "tabou", "jamais", "malchance", "chance", "présage", "malédiction",
+    "superstição", "azar", "sorte", "presságio", "maldição",
 ]
 
 NON_CARD_PENALTY_WORDS = [
     "gameplay", "walkthrough", "speedrun", "lyrics", "official video",
     "merch", "discount code", "affiliate", "subscribe to my",
 ]
+
+BLOCKED_SCRIPT_RE = re.compile(
+    r"[\u0900-\u0dff\u0e00-\u0e7f\u1000-\u109f\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af\u0600-\u06ff]"
+)
+ALLOWED_SCRIPT_RE = re.compile(r"[A-Za-zÀ-žА-Яа-яЁёІіЇїЄєҐґ]")
+RU_UK_RE = re.compile(r"[А-Яа-яЁёІіЇїЄєҐґ]")
 
 
 def parse_regions_config():
@@ -143,17 +134,33 @@ def seconds(d):
     return h * 3600 + mi * 60 + s
 
 
-def is_text_card_candidate(title, desc):
+def is_ru_uk(title, desc, region_tag):
+    text = f"{title or ''} {desc or ''}"
+    if RU_UK_RE.search(text):
+        return True
+    return region_tag.startswith("RU/") or region_tag.startswith("UA/")
+
+
+def is_card_candidate(title, desc):
     if os.environ.get("TEXT_CARD_FILTER", "1") == "0":
         return True
-    low_t = (title or "").lower()
-    low_d = (desc or "").lower()
-    combined = f"{low_t} {low_d}"
-    if any(w in combined for w in NON_CARD_PENALTY_WORDS):
+
+    t = title or ""
+    d = desc or ""
+    combined_raw = f"{t} {d}"
+
+    if BLOCKED_SCRIPT_RE.search(combined_raw):
         return False
-    has_omen_or_taboo = any(w in combined for w in OMEN_TABOO_WORDS)
-    has_card_hint = any(w in combined for w in CARD_FORMAT_WORDS) or (10 <= len((title or "").strip()) <= 105)
-    return has_omen_or_taboo and has_card_hint
+    if not ALLOWED_SCRIPT_RE.search(combined_raw):
+        return False
+
+    low = combined_raw.lower()
+    if any(w in low for w in NON_CARD_PENALTY_WORDS):
+        return False
+
+    has_omen = any(w in low for w in OMEN_TABOO_WORDS)
+    has_card = any(w in low for w in CARD_FORMAT_WORDS)
+    return has_omen and has_card
 
 
 def collect_ids_and_regions(now, targets):
@@ -205,7 +212,7 @@ def fetch_videos(video_region_map, now):
             title = sn.get("title", "") or ""
             desc_clean = re.sub(r"\s+", " ", sn.get("description", "") or "").strip()
 
-            if not is_text_card_candidate(title, desc_clean):
+            if not is_card_candidate(title, desc_clean):
                 continue
 
             views = int(st.get("viewCount", 0) or 0)
@@ -227,9 +234,11 @@ def fetch_videos(video_region_map, now):
             if not thumb_obj or not thumb_obj.get("url"):
                 continue
 
+            rtag = video_region_map.get(v["id"], "")
             out.append({
                 "id": v["id"],
-                "region_tag": video_region_map.get(v["id"], ""),
+                "region_tag": rtag,
+                "ru_uk": is_ru_uk(title, desc_clean, rtag),
                 "title": title,
                 "channel": sn.get("channelTitle", ""),
                 "desc": desc_clean[:220],
@@ -244,6 +253,31 @@ def fetch_videos(video_region_map, now):
     return out
 
 
+def pick_with_ru_uk_guarantee(videos, sort_key, total_limit, ru_uk_min):
+    """
+    Гарантирует минимум ru_uk_min карточек на RU/UK (по лучшим метрикам среди RU/UK),
+    остальные места заполняет лучшими карточками по sort_key без дублей.
+    """
+    ordered_all = sorted(videos, key=sort_key, reverse=True)
+    ru_uk_pool = [v for v in ordered_all if v["ru_uk"]]
+
+    selected = []
+    seen = set()
+
+    for v in ru_uk_pool[:ru_uk_min]:
+        selected.append(v)
+        seen.add(v["id"])
+
+    for v in ordered_all:
+        if len(selected) >= total_limit:
+            break
+        if v["id"] not in seen:
+            selected.append(v)
+            seen.add(v["id"])
+
+    return selected
+
+
 def fmt_age(h):
     return f"{int(h)} ч назад" if h < 48 else f"{int(h // 24)} дн назад"
 
@@ -255,14 +289,14 @@ def n(x):
 def card(v):
     link = f"https://www.youtube.com/shorts/{v['id']}"
     e = html.escape
-    tag = f" [{v['region_tag']}]" if v.get("region_tag") else ""
+    lang_badge = " [RU/UK]" if v.get("ru_uk") else (f" [{v['region_tag']}]" if v.get("region_tag") else "")
     return (
         f'<div style="display:inline-block;vertical-align:top;width:210px;margin:6px;'
         f'font-family:Arial,sans-serif;font-size:12px;color:#222;border:1px solid #eee;padding:6px;border-radius:8px">'
         f'<a href="{e(link)}"><img src="{e(v["thumb"])}" width="198" height="280" '
         f'style="object-fit:cover;border-radius:6px;display:block"></a>'
         f'<div style="font-weight:bold;margin:6px 0 2px">{e(v["title"][:100])}</div>'
-        f'<div style="color:#666">{e(v["channel"])}{e(tag)} · {fmt_age(v["age_h"])}</div>'
+        f'<div style="color:#666">{e(v["channel"])}{e(lang_badge)} · {fmt_age(v["age_h"])}</div>'
         f'<div>👁 {n(v["views"])} · 🚀 {n(int(v["vph"]))}/ч · 💬 {v["er"]:.1f}%</div>'
         f'<div style="color:#444;margin-top:4px;background:#fafafa;padding:4px;border-radius:4px">{e(v["desc"][:160])}</div>'
         f"</div>"
@@ -274,17 +308,17 @@ def section(title, items):
 
 
 def build_report(videos, now):
-    fast = sorted(videos, key=lambda v: v["vph"], reverse=True)[:TOP]
-    top = sorted(videos, key=lambda v: v["views"], reverse=True)[:TOP]
+    fast = pick_with_ru_uk_guarantee(videos, lambda v: v["vph"], TOP, min(3, TOP))
+    top = pick_with_ru_uk_guarantee(videos, lambda v: v["views"], TOP, min(3, TOP))
     head = (
         f"<h1 style='font-family:Arial'>{html.escape(LABEL)}Суточный отчёт за {now.strftime('%d.%m.%Y')}</h1>"
-        f"<p style='font-family:Arial'>Отобрано кандидатов: {len(videos)}</p>"
+        f"<p style='font-family:Arial'>Отобрано кандидатов: {len(videos)} (из них RU/UK: {sum(1 for v in videos if v['ru_uk'])})</p>"
     )
     return (
         "<!DOCTYPE html><html><head><meta charset='utf-8'></head><body>"
         + head
-        + section("🚀 Быстрее всего набирают (просмотров/час)", fast)
-        + section("👁 Больше всего просмотров", top)
+        + section("🚀 Быстрее всего набирают (включая резерв RU/UK)", fast)
+        + section("👁 Больше всего просмотров (включая резерв RU/UK)", top)
         + "</body></html>"
     )
 
@@ -295,7 +329,7 @@ def send_mail(body, now):
         return
     prefix = LABEL.strip() + " " if LABEL.strip() else ""
     msg = MIMEMultipart("alternative")
-    msg["Subject"] = f"{prefix}Суточный отчёт по текстовым Shorts за {now.strftime('%d.%m.%Y')}"
+    msg["Subject"] = f"{prefix}Отчёт по карточкам за {now.strftime('%d.%m.%Y')}"
     msg["From"], msg["To"] = user, to
     msg.attach(MIMEText(body, "html", "utf-8"))
     with smtplib.SMTP_SSL("smtp.gmail.com", 465, context=ssl.create_default_context()) as s:
@@ -329,9 +363,9 @@ def tg(method, **data):
 def tg_text_card(v):
     e = html.escape
     hook_text = v["desc"] if v["desc"] else v["title"]
-    tag = f" [{v['region_tag']}]" if v.get("region_tag") else ""
+    badge = "🇷🇺/🇺🇦" if v.get("ru_uk") else (f"[{v['region_tag']}]" if v.get("region_tag") else "")
     cap = (
-        f"🃏 <b>{e(v['title'][:110])}</b>{e(tag)}\n"
+        f"🃏 <b>{e(v['title'][:110])}</b> {e(badge)}\n"
         f"📝 <i>{e(hook_text[:220])}</i>\n\n"
         f"🚀 <b>{n(int(v['vph']))}</b> просм/ч · 👁 <b>{n(v['views'])}</b> · 💬 {v['er']:.1f}%\n"
         f"📺 {e(v['channel'])} · {fmt_age(v['age_h'])}\n"
@@ -346,10 +380,12 @@ def send_telegram(videos, now):
         return
     chat = os.environ["TG_CHAT_ID"].strip()
     k = int(os.environ.get("TG_TOP", "5"))
+    ru_uk_cnt = max(2, min(3, RU_UK_QUOTA_TG))
 
-    fast = sorted(videos, key=lambda v: v["vph"], reverse=True)[:k]
+    fast = pick_with_ru_uk_guarantee(videos, lambda v: v["vph"], k, ru_uk_cnt)
     seen = {v["id"] for v in fast}
-    top = [v for v in sorted(videos, key=lambda v: v["views"], reverse=True) if v["id"] not in seen][:k]
+    remaining = [v for v in videos if v["id"] not in seen]
+    top = pick_with_ru_uk_guarantee(remaining, lambda v: v["views"], k, ru_uk_cnt)
 
     sent_ok = 0
     for title, items in (("🚀 Быстрее всего набирают", fast), ("👁 Больше всего просмотров", top)):
@@ -360,7 +396,7 @@ def send_telegram(videos, now):
             if resp is not None:
                 sent_ok += 1
             time.sleep(1.2)
-    print(f"Отправлено текстовых карточек в Telegram: {sent_ok}")
+    print(f"Отправлено карточек в Telegram: {sent_ok}")
 
 
 def main():
@@ -371,7 +407,7 @@ def main():
     video_region_map = collect_ids_and_regions(now, targets)
     videos = fetch_videos(video_region_map, now)
     if not videos:
-        print("Подходящих текстовых Shorts за сутки не найдено")
+        print("Подходящих карточек за сутки не найдено")
         return
     body = build_report(videos, now)
     with open(REPORT_FILE, "w", encoding="utf-8") as f:
