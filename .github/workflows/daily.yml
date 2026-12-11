@@ -25,33 +25,72 @@ jobs:
         if: steps.check.outputs.skip != 'true'
         with:
           python-version: "3.12"
-      - name: Приметы на русском
+      - name: Установить Pillow (анализ превью)
         if: steps.check.outputs.skip != 'true'
-        run: python primety_scanner.py
-        env:
-          YT_API_KEY: ${{ secrets.YT_API_KEY }}
-          SMTP_USER: ${{ secrets.SMTP_USER }}
-          SMTP_PASS: ${{ secrets.SMTP_PASS }}
-          MAIL_TO: ${{ secrets.MAIL_TO }}
-          TG_TOKEN: ${{ secrets.TG_TOKEN }}
-          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
-          LABEL: "🔮 Приметы (RU) · "
-          REPORT_FILE: report-primety.html
-      - name: Эзотерика и астрология на русском
+        run: pip install pillow
+      - name: Русские карточки (всегда 2-3 штуки)
         if: steps.check.outputs.skip != 'true'
         run: python primety_scanner.py
         env:
           YT_API_KEY: ${{ secrets.YT_API_KEY }}
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
-          QUERY_LIST: "эзотерика|астрология|гороскоп на сегодня|знаки зодиака|карты таро"
-          DAYS: "3"
-          LABEL: "🌙 Эзотерика и астрология (RU) · "
-          REPORT_FILE: report-esoteric.html
+          QUERY_LIST: "приметы|народные приметы на сегодня|суеверия|поверья"
+          DAYS: "7"
+          CARD_ONLY: "1"
+          CARD_FLAT: "0.70"
+          MAX_DUR: "25"
+          MIN_VIEWS: "5000"
+          MIN_CARDS: "3"
+          TG_TOP: "2"
+          TG_TOP2: "1"
+          LABEL: "🇷🇺 Русские карточки · "
+          REPORT_FILE: report-cards-ru.html
+      - name: Карточки на других славянских языках
+        if: steps.check.outputs.skip != 'true'
+        run: python primety_scanner.py
+        env:
+          YT_API_KEY: ${{ secrets.YT_API_KEY }}
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          QUERY_LIST: "прикмети|забобони|przesądy|pověry|sujeverja|поверия"
+          DAYS: "7"
+          YT_REGION: ""
+          YT_LANG: ""
+          ANY_LANG: "1"
+          BLOCK_SCRIPTS: "1"
+          CARD_ONLY: "1"
+          CARD_FLAT: "0.70"
+          MAX_DUR: "25"
+          MIN_VIEWS: "10000"
+          TG_TOP: "6"
+          LABEL: "🎴 Славянские карточки · "
+          REPORT_FILE: report-cards-slavic.html
+      - name: Карточки Запада (английский, испанский, португальский)
+        if: steps.check.outputs.skip != 'true'
+        run: python primety_scanner.py
+        env:
+          YT_API_KEY: ${{ secrets.YT_API_KEY }}
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          QUERY_LIST: "superstitions|bad luck superstitions|old wives tales|bad omens|folk beliefs|good luck superstitions|supersticiones|superstições"
+          DAYS: "7"
+          YT_REGION: ""
+          YT_LANG: ""
+          ANY_LANG: "1"
+          BLOCK_SCRIPTS: "1"
+          CARD_ONLY: "1"
+          CARD_FLAT: "0.70"
+          MAX_DUR: "25"
+          MIN_VIEWS: "20000"
+          TG_TOP: "6"
+          LABEL: "🌍 Карточки Запада · "
+          REPORT_FILE: report-cards-west.html
       - uses: actions/upload-artifact@v4
         if: steps.check.outputs.skip != 'true'
         with:
           name: reports
           path: |
-            report-primety.html
-            report-esoteric.html
+            report-cards-ru.html
+            report-cards-slavic.html
+            report-cards-west.html
