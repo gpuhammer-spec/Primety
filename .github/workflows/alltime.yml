@@ -3,17 +3,17 @@ on:
   workflow_dispatch:
     inputs:
       regions:
-        description: "Страны через запятую (каждая стоит около 500 единиц лимита YouTube)"
-        default: "US,GB,DE,FR,ES,IT,PL,UA"
+        description: "Страны через запятую (каждая стоит около 1000 единиц лимита YouTube)"
+        default: "US,DE,ES,PL,UA"
       pages:
         description: "Страниц по 50 на период и страну (1 или 2)"
         default: "1"
       min_views:
-        description: "Минимум просмотров"
-        default: "300000"
+        description: "Минимум просмотров в итоговом рейтинге"
+        default: "1000000"
       query:
-        description: "Поисковая фраза (можно несколько через |)"
-        default: "#shorts"
+        description: "Оставь пустым: тема не задаётся. Или своя фраза"
+        default: ""
 permissions:
   contents: read
 jobs:
@@ -33,6 +33,7 @@ jobs:
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
           YEARS: "5"
+          SLICES: "2"
           REGIONS: ${{ inputs.regions }}
           PAGES: ${{ inputs.pages }}
           MIN_VIEWS: ${{ inputs.min_views }}
