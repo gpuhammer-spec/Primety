@@ -1,31 +1,37 @@
 #!/usr/bin/env python3
 """
 Разовый поиск: самые просматриваемые Shorts в формате «только текст на ровном фоне»
-за последние несколько лет, без привязки к теме, только европейские языки.
+за последние годы, БЕЗ привязки к теме и без поисковых слов. Только европейские языки.
 
-Как работает:
-  1. За каждый период (по умолчанию каждый из 5 последних лет) и каждую страну YouTube отдаёт
-     самые просматриваемые короткие ролики по запросу (по умолчанию «#shorts»).
-  2. Остаются ролики до MAX_DUR секунд, без арабской, индийской и азиатской письменности и языков.
-  3. По превью проверяется, что фон ровный (признак текстовой карточки).
-  4. Топ по просмотрам уходит в Telegram и в report-alltime.html.
+Как работает (в три шага):
+  1. РАЗВЕДКА. YouTube отдаёт самые просматриваемые короткие ролики за каждый период и страну
+     (пустой запрос, тематика не задаётся) плюс то, что сейчас в трендах. Эти ролики проверяются
+     на «карточность»: фон один и тот же на разных кадрах, остальные цвета сводятся к цвету текста.
+  2. КАНАЛЫ. Каналы, у которых нашлись карточки, обходятся целиком: весь список их загрузок читается
+     почти бесплатно (около 1 единицы лимита за 50 роликов).
+  3. РЕЙТИНГ. Все ролики этих каналов проверяются на карточность, и лучшие по просмотрам уходят
+     в Telegram и в report-alltime.html.
 
-Важно: YouTube не умеет искать «по формату», поэтому это выборка. Она показывает самые
-просматриваемые карточки среди найденных, а не все карточки на свете.
+Важно: YouTube не умеет искать «по формату», поэтому результат это выборка. Канал попадёт в неё,
+если хотя бы одна его карточка оказалась среди самых просматриваемых в каком-то периоде и стране.
 
 Переменные окружения (всё, кроме YT_API_KEY, необязательно):
-  YT_API_KEY     ключ YouTube Data API
-  YEARS          сколько лет назад заглядывать (5)
-  SLICES         на сколько периодов делить год (1; 2 = полугодия, дороже и подробнее)
-  REGIONS        страны через запятую (US,GB,DE,FR,ES,IT,PL,UA)
-  PAGES          сколько страниц (по 50) брать на период и страну (1)
-  QUERY          поисковая фраза или несколько через | («#shorts»); «*» = пустой запрос
-  MAX_DUR        макс. длина ролика, сек (25)
-  MIN_VIEWS      мин. просмотров (300000)
-  CARD_FLAT      порог ровности фона 0..1 (0.70)
-  TOP            сколько роликов показать (10)
-  MAX_UNITS      предохранитель по лимиту YouTube (6000)
-  TG_TOKEN, TG_CHAT_ID  для отправки в Telegram
+  YT_API_KEY      ключ YouTube Data API
+  YEARS           сколько лет назад заглядывать (5)
+  SLICES          периодов в году (2 = полугодия)
+  REGIONS         страны через запятую (US,DE,ES,PL,UA)
+  PAGES           страниц по 50 на период и страну (1)
+  QUERY           необязательно: своя фраза (иначе запрос пустой)
+  MAX_DUR         макс. длина ролика, сек (25)
+  MIN_VIEWS       мин. просмотров для итогового рейтинга (1000000)
+  SEED_VIEWS      мин. просмотров ролика для разведки (200000)
+  CARD_FLAT       порог «карточности» 0..1 (0.58)
+  TOP             сколько роликов показать (10)
+  MAX_CHANNELS    сколько каналов обходить (40)
+  CRAWL_PAGES     страниц по 50 роликов на канал (10)
+  MAX_CHECK       сколько роликов проверять на карточность (300)
+  MAX_UNITS       предохранитель по лимиту YouTube (7500)
+  TG_TOKEN, TG_CHAT_ID   для отправки в Telegram
 """
 import html
 import io
@@ -41,15 +47,21 @@ from urllib.request import Request, urlopen
 
 API_KEY = os.environ.get("YT_API_KEY", "")
 YEARS = int(os.environ.get("YEARS", "5"))
-SLICES = int(os.environ.get("SLICES", "1"))
-REGIONS = [r.strip().upper() for r in os.environ.get("REGIONS", "US,GB,DE,FR,ES,IT,PL,UA").split(",") if r.strip()]
+SLICES = int(os.environ.get("SLICES", "2"))
+REGIONS = [r.strip().upper() for r in os.environ.get("REGIONS", "US,DE,ES,PL,UA").split(",") if r.strip()]
 PAGES = int(os.environ.get("PAGES", "1"))
-QUERIES = [("" if q.strip() == "*" else q.strip()) for q in os.environ.get("QUERY", "#shorts").split("|")]
+_Q = os.environ.get("QUERY", "").strip()
+QUERIES = [("" if q.strip() == "*" else q.strip()) for q in _Q.split("|")] if _Q else [""]
 MAX_DUR = int(os.environ.get("MAX_DUR", "25"))
-MIN_VIEWS = int(os.environ.get("MIN_VIEWS", "300000"))
-CARD_FLAT = float(os.environ.get("CARD_FLAT", "0.70"))
+MIN_VIEWS = int(os.environ.get("MIN_VIEWS", "1000000"))
+SEED_VIEWS = int(os.environ.get("SEED_VIEWS", "200000"))
+CARD_FLAT = float(os.environ.get("CARD_FLAT", "0.58"))
 TOP = int(os.environ.get("TOP", "10"))
-MAX_UNITS = int(os.environ.get("MAX_UNITS", "6000"))
+MAX_CHANNELS = int(os.environ.get("MAX_CHANNELS", "40"))
+CRAWL_PAGES = int(os.environ.get("CRAWL_PAGES", "10"))
+MAX_CHECK = int(os.environ.get("MAX_CHECK", "300"))
+MAX_UNITS = int(os.environ.get("MAX_UNITS", "7500"))
+TREND_CATS = ["", "22", "23", "24", "26", "27"]   # «в трендах сейчас»: все + несколько категорий (1 единица за вызов)
 
 LANG_BY_REGION = {"US": "en", "GB": "en", "DE": "de", "FR": "fr", "ES": "es", "IT": "it", "PL": "pl",
                   "UA": "uk", "PT": "pt", "CZ": "cs", "SK": "sk", "RO": "ro", "BG": "bg", "RS": "sr",
@@ -60,17 +72,23 @@ BLOCKED = re.compile(
     "\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF]")
 BLOCK_LANGS = set("ar,fa,ur,he,hi,bn,ta,te,ml,kn,mr,gu,pa,ne,si,th,lo,my,km,vi,id,ms,tl,fil,zh,ja,ko,tr,az,uz,kk".split(","))
 API = "https://www.googleapis.com/youtube/v3/"
+FRAME_URL = os.environ.get("FRAME_URL", "https://i.ytimg.com/vi/{id}/{n}.jpg")
+UNITS = {"n": 0}
 
 
-def call(endpoint, **params):
+def call(endpoint, _soft=False, _cost=1, **params):
     params = {k: v for k, v in params.items() if v not in ("", None)}
     params["key"] = API_KEY
     url = API + endpoint + "?" + urlencode(params)
+    UNITS["n"] += _cost
     try:
         with urlopen(url, timeout=30) as r:
             return json.load(r)
     except HTTPError as e:
-        sys.exit(f"Ошибка YouTube API {e.code}: {e.read().decode('utf-8', 'ignore')[:400]}")
+        body = e.read().decode("utf-8", "ignore")[:400]
+        if _soft and e.code != 429 and "quota" not in body.lower():
+            return None
+        sys.exit(f"Ошибка YouTube API {e.code}: {body}")
 
 
 def iso(dt):
@@ -85,37 +103,102 @@ def seconds(d):
     return h * 3600 + mi * 60 + s
 
 
-def flatness(url):
-    try:
-        from PIL import Image
-    except ImportError:
-        sys.exit("Нужен Pillow: pip install pillow")
+def _load_img(url):
+    from PIL import Image
     try:
         with urlopen(url, timeout=20) as r:
-            im = Image.open(io.BytesIO(r.read())).convert("RGB")
+            return Image.open(io.BytesIO(r.read())).convert("RGB")
     except Exception:
         return None
+
+
+def _frame_metrics(im):
+    """(цвет фона, доля фона, доля «не фона», сосредоточенность остальных цветов)"""
     w, h = im.size
-    im = im.crop((int(w * 0.30), int(h * 0.08), int(w * 0.70), int(h * 0.92))).resize((60, 100))
-    counts = {}
-    for r_, g_, b_ in im.getdata():
-        k = (r_ * 3 // 256, g_ * 3 // 256, b_ * 3 // 256)
-        counts[k] = counts.get(k, 0) + 1
-    return sum(sorted(counts.values(), reverse=True)[:2]) / (60 * 100)
+    im = im.crop((int(w * 0.30), int(h * 0.08), int(w * 0.70), int(h * 0.92))).resize((48, 80))
+    px = list(im.getdata())
+    med = tuple(sorted(p[c] for p in px)[len(px) // 2] for c in range(3))
+    bg_n, rest = 0, {}
+    for p in px:
+        if max(abs(p[0] - med[0]), abs(p[1] - med[1]), abs(p[2] - med[2])) <= 40:
+            bg_n += 1
+        else:
+            k = (p[0] // 64, p[1] // 64, p[2] // 64)
+            rest[k] = rest.get(k, 0) + 1
+    rest_total = sum(rest.values())
+    top3 = sum(sorted(rest.values(), reverse=True)[:3])
+    conc = top3 / rest_total if rest_total else 1.0
+    return med, bg_n / len(px), rest_total / len(px), conc
+
+
+SCORES = {}
+
+
+def card_score(url, vid):
+    """Похожесть на текстовую карточку, 0..1 (превью + три кадра из ролика)."""
+    if vid in SCORES:
+        return SCORES[vid]
+    try:
+        import PIL  # noqa: F401
+    except ImportError:
+        sys.exit("Нужен Pillow: pip install pillow")
+    frames = [_load_img(url)] + [_load_img(FRAME_URL.format(id=vid, n=n)) for n in (1, 2, 3)]
+    ms = [_frame_metrics(f) for f in frames if f is not None]
+    if not ms:
+        SCORES[vid] = None
+        return None
+    bg_share = min(m[1] for m in ms)
+    if len(ms) >= 3:
+        same_bg = all(max(abs(a - b) for a, b in zip(ms[0][0], m[0])) <= 40 for m in ms)
+        cons = 1.0 if same_bg else 0.5
+    else:
+        cons = 0.8
+    conc_f = min(1.0, min(m[3] for m in ms) / 0.6)
+    text = max(m[2] for m in ms)
+    text_f = 1.0 if text >= 0.02 else text / 0.02
+    SCORES[vid] = bg_share * cons * conc_f * text_f
+    return SCORES[vid]
 
 
 def windows(now):
     n = YEARS * SLICES
     step = timedelta(days=365 / SLICES)
-    out = []
-    for i in range(n):
-        end = now - step * i
-        out.append((end - step, end))
-    return out
+    return [(now - step * (i + 1), now - step * i) for i in range(n)]
 
 
 def n_fmt(x):
     return f"{x:,}".replace(",", " ")
+
+
+def details(ids, now):
+    """Подробности по роликам; отбрасывает всё, что заведомо не подходит."""
+    out = {}
+    oldest = now - timedelta(days=365 * YEARS + 5)
+    ids = list(ids)
+    for i in range(0, len(ids), 50):
+        data = call("videos", part="snippet,statistics,contentDetails", id=",".join(ids[i:i + 50]))
+        for v in data.get("items", []):
+            sn, st = v["snippet"], v.get("statistics", {})
+            dur = seconds(v["contentDetails"].get("duration"))
+            if dur > MAX_DUR:
+                continue
+            if BLOCKED.search(sn["title"] + sn.get("description", "") + sn.get("channelTitle", "")):
+                continue
+            lang = (sn.get("defaultAudioLanguage") or sn.get("defaultLanguage") or "").lower()
+            if lang.split("-")[0] in BLOCK_LANGS:
+                continue
+            pub = datetime.fromisoformat(sn["publishedAt"].replace("Z", "+00:00"))
+            if pub < oldest:
+                continue
+            th = sn["thumbnails"]
+            out[v["id"]] = {
+                "id": v["id"], "title": sn["title"], "channel": sn["channelTitle"],
+                "channel_id": sn.get("channelId", ""), "date": sn["publishedAt"][:10], "dur": dur,
+                "views": int(st.get("viewCount", 0)), "likes": int(st.get("likeCount", 0)),
+                "comments": int(st.get("commentCount", 0)),
+                "thumb": (th.get("high") or th.get("medium") or th["default"])["url"],
+            }
+    return out
 
 
 def main():
@@ -123,74 +206,82 @@ def main():
         sys.exit("Задай переменную YT_API_KEY")
     now = datetime.now(timezone.utc)
     wins = windows(now)
-    searches = len(wins) * len(REGIONS) * PAGES * len(QUERIES)
-    units = searches * 100
-    print(f"Периодов {len(wins)}, стран {len(REGIONS)}, страниц {PAGES}, запросов {len(QUERIES)}: "
-          f"поисков {searches}, примерно {units} единиц лимита", flush=True)
-    if units > MAX_UNITS:
-        sys.exit(f"Слишком дорого ({units} > {MAX_UNITS}). Уменьши REGIONS, YEARS или PAGES, "
+    searches = len(wins) * PAGES * len(REGIONS) * len(QUERIES)
+    est = searches * 100 + len(REGIONS) * len(TREND_CATS) + MAX_CHANNELS * CRAWL_PAGES * 2 + 40
+    print(f"Периодов {len(wins)}, стран {len(REGIONS)}, поисков {searches}; "
+          f"оценка расхода лимита ~{est} единиц", flush=True)
+    if est > MAX_UNITS:
+        sys.exit(f"Слишком дорого ({est} > {MAX_UNITS}). Уменьши REGIONS, YEARS, SLICES, PAGES или MAX_CHANNELS, "
                  f"либо подними MAX_UNITS.")
 
-    ids = {}
+    # ---------- 1. разведка ----------
+    ids = set()
     for (start, end) in wins:
         for region in REGIONS:
             for q in QUERIES:
                 token = None
                 for _ in range(PAGES):
-                    data = call("search", part="id", q=q, type="video", videoDuration="short",
+                    data = call("search", _cost=100, part="id", q=q, type="video", videoDuration="short",
                                 order="viewCount", publishedAfter=iso(start), publishedBefore=iso(end),
                                 regionCode=region, relevanceLanguage=LANG_BY_REGION.get(region, ""),
                                 maxResults=50, pageToken=token)
                     for it in data.get("items", []):
-                        ids[it["id"]["videoId"]] = region
+                        ids.add(it["id"]["videoId"])
                     token = data.get("nextPageToken")
                     if not token:
                         break
-    print("Найдено кандидатов:", len(ids), flush=True)
+    for region in REGIONS:
+        for cat in TREND_CATS:
+            data = call("videos", _soft=True, part="id", chart="mostPopular", regionCode=region,
+                        videoCategoryId=cat, maxResults=50)
+            for it in (data or {}).get("items", []):
+                ids.add(it["id"])
+    print("Разведка: роликов-кандидатов", len(ids), flush=True)
 
-    cands = []
-    idl = list(ids)
-    for i in range(0, len(idl), 50):
-        data = call("videos", part="snippet,statistics,contentDetails", id=",".join(idl[i:i + 50]))
-        for v in data.get("items", []):
-            sn, st = v["snippet"], v.get("statistics", {})
-            dur = seconds(v["contentDetails"].get("duration"))
-            if dur > MAX_DUR:
-                continue
-            text = sn["title"] + sn.get("description", "") + sn.get("channelTitle", "")
-            if BLOCKED.search(text):
-                continue
-            lang = (sn.get("defaultAudioLanguage") or sn.get("defaultLanguage") or "").lower()
-            if lang.split("-")[0] in BLOCK_LANGS:
-                continue
-            views = int(st.get("viewCount", 0))
-            if views < MIN_VIEWS:
-                continue
-            th = sn["thumbnails"]
-            cands.append({
-                "id": v["id"], "title": sn["title"], "channel": sn["channelTitle"],
-                "date": sn["publishedAt"][:10], "dur": dur, "views": views,
-                "likes": int(st.get("likeCount", 0)), "comments": int(st.get("commentCount", 0)),
-                "thumb": (th.get("high") or th.get("medium") or th["default"])["url"],
-                "region": ids.get(v["id"], ""),
-            })
-    cands.sort(key=lambda x: x["views"], reverse=True)
-    print("После фильтров длины, языка и просмотров:", len(cands), flush=True)
+    info = details(ids, now)
+    seeds = sorted((v for v in info.values() if v["views"] >= SEED_VIEWS), key=lambda x: x["views"], reverse=True)
+    channels = {}
+    for v in seeds[:MAX_CHECK]:
+        s = card_score(v["thumb"], v["id"])
+        if s is not None and s >= CARD_FLAT and v["channel_id"]:
+            channels.setdefault(v["channel_id"], v["views"])
+    seed_ch = sorted(channels, key=channels.get, reverse=True)[:MAX_CHANNELS]
+    print(f"Разведка: каналов с карточками {len(channels)}, обходим {len(seed_ch)}", flush=True)
 
-    cards = []
-    for c in cands:
-        f = flatness(c["thumb"])
-        if f is not None and f >= CARD_FLAT:
-            c["flat"] = f
-            cards.append(c)
-            if len(cards) >= TOP * 3:
+    # ---------- 2. обход каналов ----------
+    crawl_ids = set()
+    for ch in seed_ch:
+        playlist = "UU" + ch[2:] if ch.startswith("UC") else ""
+        if not playlist:
+            continue
+        token = None
+        for _ in range(CRAWL_PAGES):
+            data = call("playlistItems", _soft=True, part="contentDetails", playlistId=playlist,
+                        maxResults=50, pageToken=token)
+            if not data:
                 break
-    print("Похожи на текстовые карточки:", len(cards), flush=True)
+            for it in data.get("items", []):
+                crawl_ids.add(it["contentDetails"]["videoId"])
+            token = data.get("nextPageToken")
+            if not token:
+                break
+    new_ids = [i for i in crawl_ids if i not in info]
+    info.update(details(new_ids, now))
+    print("Обход: роликов на каналах", len(crawl_ids), flush=True)
+
+    # ---------- 3. рейтинг ----------
+    pool = sorted((v for v in info.values() if v["views"] >= MIN_VIEWS), key=lambda x: x["views"], reverse=True)
+    cards = []
+    for v in pool[:MAX_CHECK]:
+        s = card_score(v["thumb"], v["id"])
+        if s is not None and s >= CARD_FLAT:
+            v["flat"] = s
+            cards.append(v)
+    print(f"С {MIN_VIEWS}+ просмотров и нужной длиной: {len(pool)}, из них карточек: {len(cards)}", flush=True)
     if not cards:
-        sys.exit("Карточек не найдено. Попробуй снизить MIN_VIEWS или CARD_FLAT, либо добавить PAGES.")
+        sys.exit("Карточек не найдено. Попробуй снизить MIN_VIEWS (например, 500000) или добавить страны/PAGES.")
     best = cards[:TOP]
 
-    # HTML-отчёт
     rows = "".join(
         f"<div style='display:inline-block;vertical-align:top;width:200px;margin:6px;font:12px Arial'>"
         f"<a href='https://www.youtube.com/shorts/{c['id']}'><img src='{c['thumb']}' width='200' height='300' "
@@ -201,9 +292,8 @@ def main():
     with open("report-alltime.html", "w", encoding="utf-8") as f:
         f.write(f"<html><body><h1 style='font-family:Arial'>Текстовые карточки Shorts: топ по просмотрам "
                 f"за {YEARS} лет</h1>{rows}</body></html>")
-    print("Готово: report-alltime.html", flush=True)
+    print(f"Готово: report-alltime.html. Потрачено единиц лимита: ~{UNITS['n']}", flush=True)
 
-    # Telegram
     token, chat = os.environ.get("TG_TOKEN", "").strip(), os.environ.get("TG_CHAT_ID", "").strip()
     if not (token and chat):
         print("TG_* не заданы, в Telegram не отправляется")
@@ -219,11 +309,11 @@ def main():
             print("Ошибка Telegram", err.code, err.read().decode("utf-8", "ignore")[:300])
 
     tg("sendMessage", chat_id=chat,
-       text=f"🏆 Топ-{len(best)} текстовых карточек Shorts за {YEARS} лет (без привязки к теме, европейские языки)")
+       text=f"🏆 Топ-{len(best)} текстовых карточек Shorts за {YEARS} лет (любая тема, европейские языки)")
     for i, c in enumerate(best, 1):
         cap = (f"<b>{i}. {html.escape(c['title'][:100])}</b>\n{html.escape(c['channel'])} · {c['date']} · {c['dur']} с\n"
                f"👁 {n_fmt(c['views'])} · 👍 {n_fmt(c['likes'])} · 💬 {n_fmt(c['comments'])}\n"
-               f"🎴 ровность фона {c['flat']:.2f}\nhttps://www.youtube.com/shorts/{c['id']}")
+               f"🎴 карточность {c['flat']:.2f}\nhttps://www.youtube.com/shorts/{c['id']}")
         tg("sendPhoto", chat_id=chat, photo=c["thumb"], caption=cap, parse_mode="HTML")
         time.sleep(1.2)
     print("Отправлено в Telegram")
