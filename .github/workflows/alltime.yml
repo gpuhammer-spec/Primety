@@ -14,6 +14,9 @@ on:
       query:
         description: "Оставь пустым: тема не задаётся. Или своя фраза"
         default: ""
+      seed_videos:
+        description: "Ссылки или id роликов, которые ТОЧНО карточки: скрипт начнёт с их каналов"
+        default: "S4CoHv5e8jI, 6yZd5vvm6oI, Jb2bawEx2V0"
 permissions:
   contents: read
 jobs:
@@ -38,9 +41,11 @@ jobs:
           PAGES: ${{ inputs.pages }}
           MIN_VIEWS: ${{ inputs.min_views }}
           QUERY: ${{ inputs.query }}
+          SEED_VIDEOS: ${{ inputs.seed_videos }}
           MAX_DUR: "25"
           TOP: "10"
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: report-alltime
           path: report-alltime.html
