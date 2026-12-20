@@ -49,7 +49,7 @@ if os.environ.get("QUERY_LIST"):
     QUERIES = [("" if q.strip() == "*" else q.strip()) for q in os.environ["QUERY_LIST"].split("|")]
 REPORT_FILE = os.environ.get("REPORT_FILE", "report.html")
 CARD_ONLY = os.environ.get("CARD_ONLY") == "1"          # только текстовые карточки
-CARD_FLAT = float(os.environ.get("CARD_FLAT", "0.70"))   # порог «ровного фона» (0..1)
+CARD_FLAT = float(os.environ.get("CARD_FLAT", "0.65"))   # порог «ровного фона» (0..1)
 MAX_DUR = int(os.environ.get("MAX_DUR", "60"))           # макс. длина ролика, сек
 MIN_VIEWS = int(os.environ.get("MIN_VIEWS", "1"))        # мин. просмотров
 MIN_CARDS = int(os.environ.get("MIN_CARDS", "0"))        # гарантировать минимум карточек (берём самые «карточные» из отсеянных)
@@ -108,26 +108,114 @@ def collect_ids(now):
     return list(ids)
 
 
-def card_flatness(url):
-    """Доля двух самых частых цветов в центре превью (0..1).
-    У текстовых карточек фон почти однотонный, у обычных роликов цвета разнообразнее."""
-    try:
-        from PIL import Image
-    except ImportError:
-        sys.exit("Для CARD_ONLY нужен Pillow: pip install pillow")
+FRAME_URL = os.environ.get("FRAME_URL", "https://i.ytimg.com/vi/{id}/{n}.jpg")
+
+
+def _load_img(url):
+    from PIL import Image
     try:
         with urlopen(url, timeout=20) as r:
-            im = Image.open(io.BytesIO(r.read())).convert("RGB")
+            return Image.open(io.BytesIO(r.read())).convert("RGB")
     except Exception:
         return None
+
+
+def _pix(im):
+    return list(im.get_flattened_data()) if hasattr(im, "get_flattened_data") else list(im.getdata())
+
+
+def _gray_crop(im, size):
     w, h = im.size
-    im = im.crop((int(w * 0.30), int(h * 0.08), int(w * 0.70), int(h * 0.92))).resize((60, 100))
-    counts = {}
-    for r_, g_, b_ in im.getdata():
-        k = (r_ * 3 // 256, g_ * 3 // 256, b_ * 3 // 256)
-        counts[k] = counts.get(k, 0) + 1
-    top = sorted(counts.values(), reverse=True)[:2]
-    return sum(top) / (60 * 100)
+    return im.crop((int(w * 0.32), int(h * 0.10), int(w * 0.68), int(h * 0.90))).convert("L").resize(size)
+
+
+def _text_density(im):
+    """Доля «резких» пикселей в центре кадра: у текстовой карточки текста много."""
+    g = _gray_crop(im, (130, 216))
+    px = g.load()
+    w, h = g.size
+    n = 0
+    for y in range(h - 1):
+        for x in range(w - 1):
+            if abs(px[x, y] - px[x + 1, y]) + abs(px[x, y] - px[x, y + 1]) > 60:
+                n += 1
+    return n / ((w - 1) * (h - 1))
+
+
+def _clamp(x):
+    return max(0.0, min(1.0, x))
+
+
+def _frame_metrics(im):
+    """(цвет фона, доля фона, доля «не фона», сосредоточенность остальных цветов)"""
+    w, h = im.size
+    im = im.crop((int(w * 0.32), int(h * 0.08), int(w * 0.68), int(h * 0.92))).resize((48, 80))
+    px = _pix(im)
+    med = tuple(sorted(p[c] for p in px)[len(px) // 2] for c in range(3))
+    bg_n, rest = 0, {}
+    for p in px:
+        if max(abs(p[0] - med[0]), abs(p[1] - med[1]), abs(p[2] - med[2])) <= 40:
+            bg_n += 1
+        else:
+            k = (p[0] // 64, p[1] // 64, p[2] // 64)
+            rest[k] = rest.get(k, 0) + 1
+    rest_total = sum(rest.values())
+    top3 = sum(sorted(rest.values(), reverse=True)[:3])
+    conc = top3 / rest_total if rest_total else 1.0
+    return med, bg_n / len(px), rest_total / len(px), conc
+
+
+def _flat_factor(frames):
+    """Для карточек с короткой крупной надписью: однотонный фон на всех кадрах, остальные цвета = цвет текста."""
+    ms = [_frame_metrics(f) for f in frames]
+    bg_share = min(m[1] for m in ms)
+    if len(ms) >= 3:
+        same_bg = all(max(abs(a - b) for a, b in zip(ms[0][0], m[0])) <= 40 for m in ms)
+        cons = 1.0 if same_bg else 0.5
+    else:
+        cons = 0.8
+    conc_f = _clamp(min(m[3] for m in ms) / 0.6)
+    text = max(m[2] for m in ms)
+    text_f = 1.0 if text >= 0.02 else text / 0.02
+    return bg_share * cons * conc_f * text_f
+
+
+PARTS = {}
+
+
+def card_parts(url, vid):
+    """Признаки текстовой карточки: много текста в кадре и почти нет движения между кадрами ролика."""
+    if vid in PARTS:
+        return PARTS[vid]
+    try:
+        import PIL  # noqa: F401
+    except ImportError:
+        sys.exit("Нужен Pillow: pip install pillow")
+    hq = _load_img(url)
+    if hq is None:
+        PARTS[vid] = None
+        return None
+    fr = [f for f in (_load_img(FRAME_URL.format(id=vid, n=n)) for n in (1, 2, 3)) if f is not None]
+    dens = _text_density(hq)
+    text_f = _clamp((dens - 0.12) / 0.08)
+    motion = None
+    if len(fr) >= 2:
+        small = [_pix(_gray_crop(f, (60, 100))) for f in fr]
+        diffs = [sum(abs(a - b) for a, b in zip(small[i], small[j])) / 6000
+                 for i in range(len(small)) for j in range(i + 1, len(small))]
+        motion = min(diffs)          # два кадра из трёх почти одинаковы = зацикленная карточка
+        static_f = _clamp((25 - motion) / 19)
+    else:
+        static_f = 0.5
+    flat_f = _flat_factor([hq] + fr)
+    PARTS[vid] = {"dens": dens, "motion": motion, "text_f": text_f, "static_f": static_f, "flat_f": flat_f,
+                  "score": static_f * max(text_f, 0.9 * flat_f)}
+    return PARTS[vid]
+
+
+def card_score(url, vid):
+    p = card_parts(url, vid)
+    return None if p is None else p["score"]
 
 
 def fetch_videos(ids, now):
@@ -155,7 +243,7 @@ def fetch_videos(ids, now):
             age_h = max((now - pub).total_seconds() / 3600, 1)
             th = sn["thumbnails"]
             thumb = (th.get("high") or th.get("medium") or th["default"])["url"]
-            flat = card_flatness(thumb) if CARD_ONLY else None
+            flat = card_score(thumb, v["id"]) if CARD_ONLY else None
             item = {
                 "id": v["id"], "title": sn["title"], "channel": sn["channelTitle"],
                 "desc": sn.get("description", "").strip().replace("\n", " ")[:160],
@@ -253,7 +341,7 @@ def tg_caption(v):
         f"👁 {n(v['views'])} · 👍 {n(v['likes'])} · 💬 {n(v['comments'])}\n"
         f"🚀 {n(int(v['vph']))} просм/час · вовлечённость {v['er']:.1f}%\n"
         f"{e(v['desc'][:120])}\n"
-        + (f"🎴 ровность фона {v['flat']:.2f}" + (" (мягкий отбор)" if v.get("near") else "") + "\n" if v.get("flat") is not None else "")
+        + (f"🎴 карточность {v['flat']:.2f}" + (" (мягкий отбор)" if v.get("near") else "") + "\n" if v.get("flat") is not None else "")
         + f"https://www.youtube.com/shorts/{v['id']}"
     )
 

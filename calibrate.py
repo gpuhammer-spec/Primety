@@ -39,14 +39,21 @@ def analyse(vid, label, rows):
     for i, im in enumerate(imgs):
         if im is None:
             print(f"  кадр {i}: НЕ СКАЧАЛСЯ ({urls[i]})")
-            continue
-        med, bg, rest, conc = c._frame_metrics(im)
-        print(f"  кадр {i}: размер {im.size[0]}x{im.size[1]}, фон {med}, доля фона {bg:.2f}, "
-              f"доля остального {rest:.2f}, сосредоточенность {conc:.2f}")
-    c.SCORES.pop(vid, None)
-    score = c.card_score(urls[0], vid)
-    verdict = "КАРТОЧКА" if (score is not None and score >= c.CARD_FLAT) else "не карточка"
-    print(f"  ИТОГ: оценка {score if score is None else round(score, 2)} (порог {c.CARD_FLAT}) -> {verdict}")
+        else:
+            print(f"  кадр {i}: размер {im.size[0]}x{im.size[1]}")
+    c.PARTS.pop(vid, None)
+    p = c.card_parts(urls[0], vid)
+    if p is None:
+        score = None
+        print("  ИТОГ: превью не скачалось")
+    else:
+        score = p["score"]
+        mot = "нет данных" if p["motion"] is None else f"{p['motion']:.1f}"
+        print(f"  плотность текста {p['dens']:.3f} (фактор {p['text_f']:.2f}), "
+              f"движение между кадрами {mot} (фактор неподвижности {p['static_f']:.2f}), "
+              f"однотонный фон {p['flat_f']:.2f}")
+        verdict = "КАРТОЧКА" if score >= c.CARD_FLAT else "не карточка"
+        print(f"  ИТОГ: оценка {score:.2f} (порог {c.CARD_FLAT}) -> {verdict}")
     rows.append((label, vid, imgs, score))
 
 
