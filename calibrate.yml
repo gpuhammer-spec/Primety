@@ -1,0 +1,31 @@
+name: calibrate
+on:
+  workflow_dispatch:
+    inputs:
+      card_ids:
+        description: "Ссылки или id роликов, которые ТОЧНО текстовые карточки (через запятую)"
+        default: ""
+      video_ids:
+        description: "Ссылки или id обычных видео, которые скрипт ошибочно принял за карточки (через запятую)"
+        default: ""
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Установить Pillow
+        run: pip install pillow
+      - name: Оценить ролики
+        run: python calibrate.py
+        env:
+          CARD_IDS: ${{ inputs.card_ids }}
+          VIDEO_IDS: ${{ inputs.video_ids }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: calibration
+          path: calibration.png
