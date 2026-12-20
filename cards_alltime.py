@@ -29,11 +29,14 @@
   TOP             сколько роликов показать (10)
   MAX_CHANNELS    сколько каналов обходить (40)
   CRAWL_PAGES     страниц по 50 роликов на канал (10)
-  MAX_CHECK       сколько роликов проверять на карточность (300)
+  MAX_CHECK       сколько роликов итогового рейтинга проверять (300)
+  MAX_SEED_CHECK  сколько роликов разведки проверять (800)
+  SEED_VIDEOS     ссылки или id роликов, которые точно карточки: их каналы обходятся первыми
   MAX_UNITS       предохранитель по лимиту YouTube (7500)
   TG_TOKEN, TG_CHAT_ID   для отправки в Telegram
 """
 import html
+from concurrent.futures import ThreadPoolExecutor
 import io
 import json
 import os
@@ -60,6 +63,9 @@ TOP = int(os.environ.get("TOP", "10"))
 MAX_CHANNELS = int(os.environ.get("MAX_CHANNELS", "40"))
 CRAWL_PAGES = int(os.environ.get("CRAWL_PAGES", "10"))
 MAX_CHECK = int(os.environ.get("MAX_CHECK", "300"))
+MAX_SEED_CHECK = int(os.environ.get("MAX_SEED_CHECK", "800"))   # сколько роликов разведки проверять
+SEED_VIDEOS = os.environ.get("SEED_VIDEOS", "")                 # известные карточки: ссылки или id через запятую
+NEAR = int(os.environ.get("NEAR", "12"))                        # сколько «ближайших к порогу» показать
 MAX_UNITS = int(os.environ.get("MAX_UNITS", "7500"))
 TREND_CATS = ["", "22", "23", "24", "26", "27"]   # «в трендах сейчас»: все + несколько категорий (1 единица за вызов)
 
@@ -251,6 +257,47 @@ def details(ids, now):
     return out
 
 
+def parse_ids(text):
+    out = []
+    for x in re.split(r"[,\s]+", text or ""):
+        x = x.strip()
+        if not x:
+            continue
+        m = re.search(r"(?:shorts/|v=|youtu\.be/)([\w-]{11})", x)
+        if m:
+            out.append(m.group(1))
+        elif re.fullmatch(r"[\w-]{11}", x):
+            out.append(x)
+    return out
+
+
+def score_all(items):
+    """Параллельно считает оценку карточности; возвращает [(ролик, оценка)]."""
+    def one(v):
+        return v, card_score(v["thumb"], v["id"])
+    with ThreadPoolExecutor(max_workers=12) as ex:
+        return list(ex.map(one, items))
+
+
+def build_html(cards, near):
+    def block(c, i):
+        parts = PARTS.get(c["id"]) or {}
+        extra = ""
+        if parts:
+            mot = "-" if parts.get("motion") is None else f"{parts['motion']:.0f}"
+            extra = f" · текст {parts['dens']:.2f}, движение {mot}"
+        return (f"<div style='display:inline-block;vertical-align:top;width:200px;margin:6px;font:12px Arial'>"
+                f"<a href='https://www.youtube.com/shorts/{c['id']}'><img src='{c['thumb']}' width='200' height='300' "
+                f"style='object-fit:cover;border-radius:8px'></a><div><b>{i}. {html.escape(c['title'][:70])}</b></div>"
+                f"<div>{html.escape(c['channel'])} · {c['date']} · {c['dur']} с</div>"
+                f"<div>👁 {n_fmt(c['views'])} · 👍 {n_fmt(c['likes'])} · 💬 {n_fmt(c['comments'])}</div>"
+                f"<div>🎴 оценка {c['flat']:.2f}{extra}</div></div>")
+    body = "<h2 style='font-family:Arial'>Прошли порог</h2>" + "".join(block(c, i + 1) for i, c in enumerate(cards))
+    body += "<h2 style='font-family:Arial'>Ближайшие к порогу (не прошли)</h2>" + "".join(block(c, i + 1) for i, c in enumerate(near))
+    with open("report-alltime.html", "w", encoding="utf-8") as f:
+        f.write(f"<html><body><h1 style='font-family:Arial'>Текстовые карточки Shorts за {YEARS} лет</h1>{body}</body></html>")
+
+
 def main():
     if not API_KEY:
         sys.exit("Задай переменную YT_API_KEY")
@@ -290,13 +337,28 @@ def main():
 
     info = details(ids, now)
     seeds = sorted((v for v in info.values() if v["views"] >= SEED_VIEWS), key=lambda x: x["views"], reverse=True)
+    seeds = seeds[:MAX_SEED_CHECK]
+    print(f"Разведка: после фильтров длины/языка и {SEED_VIEWS}+ просмотров: {len(seeds)}; проверяю на карточность...", flush=True)
+    scored = score_all(seeds)
+    nones = sum(1 for _, sc in scored if sc is None)
     channels = {}
-    for v in seeds[:MAX_CHECK]:
-        s = card_score(v["thumb"], v["id"])
-        if s is not None and s >= CARD_FLAT and v["channel_id"]:
+    for v, sc in scored:
+        if sc is not None and sc >= CARD_FLAT and v["channel_id"]:
             channels.setdefault(v["channel_id"], v["views"])
+    print(f"Разведка: карточек {sum(1 for _, sc in scored if sc is not None and sc >= CARD_FLAT)}, "
+          f"не скачалось превью {nones}, каналов с карточками {len(channels)}", flush=True)
+
+    # затравка: известные карточки пользователя
+    known = parse_ids(SEED_VIDEOS)
+    if known:
+        for i in range(0, len(known), 50):
+            data = call("videos", part="snippet", id=",".join(known[i:i + 50]))
+            for it in data.get("items", []):
+                ch = it["snippet"].get("channelId")
+                if ch:
+                    channels[ch] = 10**12      # самые первые в очереди
+        print(f"Затравка: роликов {len(known)}, каналов в очереди теперь {len(channels)}", flush=True)
     seed_ch = sorted(channels, key=channels.get, reverse=True)[:MAX_CHANNELS]
-    print(f"Разведка: каналов с карточками {len(channels)}, обходим {len(seed_ch)}", flush=True)
 
     # ---------- 2. обход каналов ----------
     crawl_ids = set()
@@ -317,31 +379,30 @@ def main():
                 break
     new_ids = [i for i in crawl_ids if i not in info]
     info.update(details(new_ids, now))
-    print("Обход: роликов на каналах", len(crawl_ids), flush=True)
+    print(f"Обход: каналов {len(seed_ch)}, роликов на них {len(crawl_ids)}", flush=True)
 
     # ---------- 3. рейтинг ----------
     pool = sorted((v for v in info.values() if v["views"] >= MIN_VIEWS), key=lambda x: x["views"], reverse=True)
-    cards = []
-    for v in pool[:MAX_CHECK]:
-        s = card_score(v["thumb"], v["id"])
-        if s is not None and s >= CARD_FLAT:
-            v["flat"] = s
-            cards.append(v)
-    print(f"С {MIN_VIEWS}+ просмотров и нужной длиной: {len(pool)}, из них карточек: {len(cards)}", flush=True)
-    if not cards:
-        sys.exit("Карточек не найдено. Попробуй снизить MIN_VIEWS (например, 500000) или добавить страны/PAGES.")
+    final = score_all(pool[:MAX_CHECK])
+    allscored = {v["id"]: (v, sc) for v, sc in scored}
+    allscored.update({v["id"]: (v, sc) for v, sc in final})
+    cards, others = [], []
+    for v, sc in allscored.values():
+        if sc is None:
+            continue
+        v["flat"] = sc
+        (cards if (sc >= CARD_FLAT and v["views"] >= MIN_VIEWS) else others).append(v)
+    cards.sort(key=lambda x: x["views"], reverse=True)
+    near = sorted(others, key=lambda x: (x["flat"], x["views"]), reverse=True)[:NEAR]
+    print(f"С {MIN_VIEWS}+ просмотров и нужной длиной: {len(pool)}; карточек (оценка >= {CARD_FLAT}): {len(cards)}", flush=True)
+    print("Ближайшие к порогу (оценка, плотность текста, движение, просмотры, ссылка):", flush=True)
+    for v in near[:10]:
+        p = PARTS.get(v["id"]) or {}
+        mot = "-" if p.get("motion") is None else f"{p['motion']:.0f}"
+        print(f"  {v['flat']:.2f} | текст {p.get('dens', 0):.2f} | движение {mot} | {n_fmt(v['views'])} | "
+              f"https://www.youtube.com/shorts/{v['id']}", flush=True)
     best = cards[:TOP]
-
-    rows = "".join(
-        f"<div style='display:inline-block;vertical-align:top;width:200px;margin:6px;font:12px Arial'>"
-        f"<a href='https://www.youtube.com/shorts/{c['id']}'><img src='{c['thumb']}' width='200' height='300' "
-        f"style='object-fit:cover;border-radius:8px'></a><div><b>{i + 1}. {html.escape(c['title'][:70])}</b></div>"
-        f"<div>{html.escape(c['channel'])} · {c['date']} · {c['dur']} с</div>"
-        f"<div>👁 {n_fmt(c['views'])} · 👍 {n_fmt(c['likes'])} · 💬 {n_fmt(c['comments'])}</div>"
-        f"<div>🎴 {c['flat']:.2f}</div></div>" for i, c in enumerate(cards))
-    with open("report-alltime.html", "w", encoding="utf-8") as f:
-        f.write(f"<html><body><h1 style='font-family:Arial'>Текстовые карточки Shorts: топ по просмотрам "
-                f"за {YEARS} лет</h1>{rows}</body></html>")
+    build_html(cards[:60], near)
     print(f"Готово: report-alltime.html. Потрачено единиц лимита: ~{UNITS['n']}", flush=True)
 
     token, chat = os.environ.get("TG_TOKEN", "").strip(), os.environ.get("TG_CHAT_ID", "").strip()
@@ -358,14 +419,19 @@ def main():
         except HTTPError as err:
             print("Ошибка Telegram", err.code, err.read().decode("utf-8", "ignore")[:300])
 
-    tg("sendMessage", chat_id=chat,
-       text=f"🏆 Топ-{len(best)} текстовых карточек Shorts за {YEARS} лет (любая тема, европейские языки)")
-    for i, c in enumerate(best, 1):
-        cap = (f"<b>{i}. {html.escape(c['title'][:100])}</b>\n{html.escape(c['channel'])} · {c['date']} · {c['dur']} с\n"
-               f"👁 {n_fmt(c['views'])} · 👍 {n_fmt(c['likes'])} · 💬 {n_fmt(c['comments'])}\n"
-               f"🎴 карточность {c['flat']:.2f}\nhttps://www.youtube.com/shorts/{c['id']}")
-        tg("sendPhoto", chat_id=chat, photo=c["thumb"], caption=cap, parse_mode="HTML")
-        time.sleep(1.2)
+    def send(items, title):
+        tg("sendMessage", chat_id=chat, text=title)
+        for i, c in enumerate(items, 1):
+            cap = (f"<b>{i}. {html.escape(c['title'][:100])}</b>\n{html.escape(c['channel'])} · {c['date']} · {c['dur']} с\n"
+                   f"👁 {n_fmt(c['views'])} · 👍 {n_fmt(c['likes'])} · 💬 {n_fmt(c['comments'])}\n"
+                   f"🎴 оценка {c['flat']:.2f}\nhttps://www.youtube.com/shorts/{c['id']}")
+            tg("sendPhoto", chat_id=chat, photo=c["thumb"], caption=cap, parse_mode="HTML")
+            time.sleep(1.2)
+
+    if best:
+        send(best, f"🏆 Топ-{len(best)} текстовых карточек Shorts за {YEARS} лет (любая тема, европейские языки)")
+    else:
+        send(near[:6], "⚠️ Карточек выше порога не нашлось. Вот 6 ближайших по оценке: посмотри, есть ли среди них карточки")
     print("Отправлено в Telegram")
 
 
