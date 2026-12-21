@@ -31,6 +31,9 @@
   CRAWL_PAGES     страниц по 50 роликов на канал (10)
   MAX_CHECK       сколько роликов итогового рейтинга проверять (300)
   MAX_SEED_CHECK  сколько роликов разведки проверять (800)
+  MAX_PER_CHANNEL не больше стольких роликов с одного канала в топе (2)
+  MAX_CYR         не больше стольких роликов на кириллице в топе (5), чтобы показать и другие языки
+  DISCOVERY       true/false: false = без поисков, только каналы из SEED_VIDEOS (почти бесплатно)
   SEED_VIDEOS     ссылки или id роликов, которые точно карточки: их каналы обходятся первыми
   MAX_UNITS       предохранитель по лимиту YouTube (7500)
   TG_TOKEN, TG_CHAT_ID   для отправки в Telegram
@@ -65,7 +68,11 @@ CRAWL_PAGES = int(os.environ.get("CRAWL_PAGES", "10"))
 MAX_CHECK = int(os.environ.get("MAX_CHECK", "300"))
 MAX_SEED_CHECK = int(os.environ.get("MAX_SEED_CHECK", "800"))   # сколько роликов разведки проверять
 SEED_VIDEOS = os.environ.get("SEED_VIDEOS", "")                 # известные карточки: ссылки или id через запятую
-NEAR = int(os.environ.get("NEAR", "12"))                        # сколько «ближайших к порогу» показать
+DISCOVERY = os.environ.get("DISCOVERY", "true").strip().lower() not in ("0", "false", "no", "нет")
+NEAR = int(os.environ.get("NEAR", "12"))
+MAX_PER_CHANNEL = int(os.environ.get("MAX_PER_CHANNEL", "2"))   # не больше стольких роликов с одного канала в топе
+MAX_CYR = int(os.environ.get("MAX_CYR", "5"))                   # не больше стольких кириллических роликов в топе
+CYR_RE = re.compile(r"[а-яА-ЯёЁіІїЇєЄґҐ]")                        # сколько «ближайших к порогу» показать
 MAX_UNITS = int(os.environ.get("MAX_UNITS", "7500"))
 TREND_CATS = ["", "22", "23", "24", "26", "27"]   # «в трендах сейчас»: все + несколько категорий (1 единица за вызов)
 
@@ -250,6 +257,7 @@ def details(ids, now):
             out[v["id"]] = {
                 "id": v["id"], "title": sn["title"], "channel": sn["channelTitle"],
                 "channel_id": sn.get("channelId", ""), "date": sn["publishedAt"][:10], "dur": dur,
+                "cyr": bool(CYR_RE.search(sn["title"] + sn.get("description", "") + sn.get("channelTitle", ""))),
                 "views": int(st.get("viewCount", 0)), "likes": int(st.get("likeCount", 0)),
                 "comments": int(st.get("commentCount", 0)),
                 "thumb": (th.get("high") or th.get("medium") or th["default"])["url"],
@@ -279,7 +287,37 @@ def score_all(items):
         return list(ex.map(one, items))
 
 
-def build_html(cards, near):
+def pick(cards, top):
+    """Топ по просмотрам, но не больше MAX_PER_CHANNEL с канала и не больше MAX_CYR на кириллице."""
+    chosen, per, cyr = [], {}, 0
+    for relax in (False, True):
+        for c in cards:
+            if c in chosen:
+                continue
+            if per.get(c["channel_id"], 0) >= MAX_PER_CHANNEL:
+                continue
+            if c["cyr"] and cyr >= MAX_CYR and not relax:
+                continue
+            chosen.append(c)
+            per[c["channel_id"]] = per.get(c["channel_id"], 0) + 1
+            cyr += 1 if c["cyr"] else 0
+            if len(chosen) >= top:
+                return chosen
+    return chosen
+
+
+def summary(cards):
+    years = {}
+    for c in cards:
+        years[c["date"][:4]] = years.get(c["date"][:4], 0) + 1
+    cy = sum(1 for c in cards if c["cyr"])
+    chn = len({c["channel_id"] for c in cards})
+    ys = ", ".join(f"{y}: {n}" for y, n in sorted(years.items(), reverse=True))
+    return (f"Найдено карточек: {len(cards)} на {chn} каналах. По годам: {ys}. "
+            f"Кириллица: {cy}, латиница: {len(cards) - cy}.")
+
+
+def build_html(cards, near, top=None):
     def block(c, i):
         parts = PARTS.get(c["id"]) or {}
         extra = ""
@@ -292,7 +330,15 @@ def build_html(cards, near):
                 f"<div>{html.escape(c['channel'])} · {c['date']} · {c['dur']} с</div>"
                 f"<div>👁 {n_fmt(c['views'])} · 👍 {n_fmt(c['likes'])} · 💬 {n_fmt(c['comments'])}</div>"
                 f"<div>🎴 оценка {c['flat']:.2f}{extra}</div></div>")
-    body = "<h2 style='font-family:Arial'>Прошли порог</h2>" + "".join(block(c, i + 1) for i, c in enumerate(cards))
+    body = f"<p style='font-family:Arial'>{html.escape(summary(cards))}</p>"
+    if top:
+        body += "<h2 style='font-family:Arial'>Топ (с разнообразием по каналам и языкам)</h2>" + "".join(block(c, i + 1) for i, c in enumerate(top))
+    byyear = {}
+    for c in cards:
+        byyear.setdefault(c["date"][:4], []).append(c)
+    for y in sorted(byyear, reverse=True):
+        body += f"<h2 style='font-family:Arial'>{y}</h2>" + "".join(block(c, i + 1) for i, c in enumerate(byyear[y][:6]))
+    body += "<h2 style='font-family:Arial'>Все карточки, прошедшие порог</h2>" + "".join(block(c, i + 1) for i, c in enumerate(cards))
     body += "<h2 style='font-family:Arial'>Ближайшие к порогу (не прошли)</h2>" + "".join(block(c, i + 1) for i, c in enumerate(near))
     with open("report-alltime.html", "w", encoding="utf-8") as f:
         f.write(f"<html><body><h1 style='font-family:Arial'>Текстовые карточки Shorts за {YEARS} лет</h1>{body}</body></html>")
@@ -303,8 +349,8 @@ def main():
         sys.exit("Задай переменную YT_API_KEY")
     now = datetime.now(timezone.utc)
     wins = windows(now)
-    searches = len(wins) * PAGES * len(REGIONS) * len(QUERIES)
-    est = searches * 100 + len(REGIONS) * len(TREND_CATS) + MAX_CHANNELS * CRAWL_PAGES * 2 + 40
+    searches = len(wins) * PAGES * len(REGIONS) * len(QUERIES) if DISCOVERY else 0
+    est = searches * 100 + (len(REGIONS) * len(TREND_CATS) if DISCOVERY else 0) + MAX_CHANNELS * CRAWL_PAGES * 2 + 40
     print(f"Периодов {len(wins)}, стран {len(REGIONS)}, поисков {searches}; "
           f"оценка расхода лимита ~{est} единиц", flush=True)
     if est > MAX_UNITS:
@@ -313,7 +359,7 @@ def main():
 
     # ---------- 1. разведка ----------
     ids = set()
-    for (start, end) in wins:
+    for (start, end) in (wins if DISCOVERY else []):
         for region in REGIONS:
             for q in QUERIES:
                 token = None
@@ -327,7 +373,7 @@ def main():
                     token = data.get("nextPageToken")
                     if not token:
                         break
-    for region in REGIONS:
+    for region in (REGIONS if DISCOVERY else []):
         for cat in TREND_CATS:
             data = call("videos", _soft=True, part="id", chart="mostPopular", regionCode=region,
                         videoCategoryId=cat, maxResults=50)
@@ -401,8 +447,9 @@ def main():
         mot = "-" if p.get("motion") is None else f"{p['motion']:.0f}"
         print(f"  {v['flat']:.2f} | текст {p.get('dens', 0):.2f} | движение {mot} | {n_fmt(v['views'])} | "
               f"https://www.youtube.com/shorts/{v['id']}", flush=True)
-    best = cards[:TOP]
-    build_html(cards[:60], near)
+    best = pick(cards, TOP)
+    print(summary(cards), flush=True)
+    build_html(cards[:80], near, best)
     print(f"Готово: report-alltime.html. Потрачено единиц лимита: ~{UNITS['n']}", flush=True)
 
     token, chat = os.environ.get("TG_TOKEN", "").strip(), os.environ.get("TG_CHAT_ID", "").strip()
@@ -424,10 +471,12 @@ def main():
         for i, c in enumerate(items, 1):
             cap = (f"<b>{i}. {html.escape(c['title'][:100])}</b>\n{html.escape(c['channel'])} · {c['date']} · {c['dur']} с\n"
                    f"👁 {n_fmt(c['views'])} · 👍 {n_fmt(c['likes'])} · 💬 {n_fmt(c['comments'])}\n"
-                   f"🎴 оценка {c['flat']:.2f}\nhttps://www.youtube.com/shorts/{c['id']}")
+                   f"🎴 оценка {c['flat']:.2f} · {'кириллица' if c['cyr'] else 'латиница'}\nhttps://www.youtube.com/shorts/{c['id']}")
             tg("sendPhoto", chat_id=chat, photo=c["thumb"], caption=cap, parse_mode="HTML")
             time.sleep(1.2)
 
+    if cards:
+        tg("sendMessage", chat_id=chat, text="📊 " + summary(cards))
     if best:
         send(best, f"🏆 Топ-{len(best)} текстовых карточек Shorts за {YEARS} лет (любая тема, европейские языки)")
     else:
